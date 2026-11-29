@@ -38,6 +38,7 @@ data_sources: {
       atrace_categories: "binder_driver"
       atrace_categories: "res"
       atrace_categories: "database"
+      atrace_categories: "aidl"
       atrace_apps: "$PKG"
     }
   }
@@ -48,6 +49,9 @@ data_sources: { config {
 } }
 data_sources: { config {
     name: "android.surfaceflinger.frametimeline"
+} }
+data_sources: { config {
+    name: "linux.system_info"
 } }
 data_sources: { config {
     name: "linux.sys_stats"
@@ -123,6 +127,20 @@ atrace category, and the only thing `frame_jank` reads. Android 12 and up; on
 older devices it does not exist, perfetto records the rest without complaining,
 and the detector is silent. Silence there looks exactly like "no bad frames",
 so check the Android version before reporting a scenario as smooth.
+
+**`linux.system_info`** — one packet at the head of the trace: each core with
+the frequencies it can run at. trace_processor groups the cores by them into
+little, medium and big, and that is how `environment.cores` says on which
+kind the app's CPU time went. Without it every core is of one unknown kind
+and the report has no `cores`; a comparison does not count it as another
+way of recording, since it moves no time.
+
+**`aidl`** — the atrace category that names a binder call's method: the
+server writes `AIDL::java::IPackageManager::getPackageInfo::server` inside
+its reply, and `binder_txn`'s `detail` puts the method beside the process.
+It also writes a slice around a native client's call in the app, which
+takes the self time of the slice the call sits in, so a set recorded
+without it compares as recorded differently.
 
 ## Callstack samples
 

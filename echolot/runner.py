@@ -33,8 +33,27 @@ if TYPE_CHECKING:
 # there is no thread_state, so runnable_starvation, uninstrumented_cpu and
 # io_wait go silent, anr_risk keeps only its slice source, and the clock
 # weighting in environment.sql loses its input.
+#
+# `aidl` is the one that names a binder call's method: the server writes
+# `AIDL::java::IPackageManager::getPackageInfo::server` inside its reply, and
+# `binder_txn` puts the method beside the process that answered (#1024).
+# Without it the row says `to system_server 85%` and leaves the reader to
+# guess which of its methods. It writes a slice around every AIDL call in
+# every process that makes or answers one, so its volume follows the
+# device's traffic rather than the app's. Measured on an SM-F711B (Android
+# 15) with a large app, 10 recordings a side: a 12 s cold start held
+# 1954–2875 AIDL slices, about 100 of them in the app's process, and grew
+# from 6.3–6.5 to 6.7–7.0 MB, 5.0% to 5.3–5.6% of the 128 MB buffer; the method
+# came with 350 of the app's 443 synchronous calls, against none. One repeat
+# the device spent waking its background apps held 25,052, 21% of the
+# buffer. A 40 s list scroll held about 9,400, 2,827 of them in the app, and
+# went from 80.1% to 80.7% of the buffer; the method came with 75 of 75.
+# Nothing overran or was dropped, and no row moved beyond what two sets of
+# the same build move by. What it does change is said in recording.py
+# (`READ_BY`): a native client in the app writes a slice of its own around
+# the call, which takes the self time of the slice the call sits in.
 DEFAULT_CATEGORIES = [
-    "am", "wm", "gfx", "view", "dalvik", "binder_driver", "res", "database",
+    "am", "wm", "gfx", "view", "dalvik", "binder_driver", "res", "database", "aidl",
 ]
 
 # Perfetto reads this as protobuf text format. Braces are doubled because the
@@ -45,6 +64,17 @@ DEFAULT_CATEGORIES = [
 # missed — and it is the only source frame_jank has. Android 12 and up; on
 # anything older the data source does not exist, perfetto records the rest
 # without complaining, and the detector stays silent.
+#
+# `linux.system_info` writes one packet at the head of the recording: each
+# core with the frequencies it can run at and, where the kernel says, its
+# capacity. trace_processor groups the cores into clusters by those and
+# calls them little, medium and big (`android_cpu_cluster_mapping`), and
+# that is how `environment.cores` says which cores the app's threads ran on
+# (#1022). A recording without it reads every core as one unknown kind:
+# a list scroll that ran 89–92% of the app's CPU time on a phone's single
+# 2.84 GHz core and a tab switch that ran 92–94% of it on the 2.42 GHz
+# cluster came out at the same 1630–1778 MHz mean clock. A device whose
+# tracing service has no such source records the rest, as above.
 #
 # Comments do not go in the template. Text format spells them `#`, and a
 # config that fails to parse on the device turns every capture into a puzzle
@@ -75,6 +105,11 @@ data_sources: {{
 data_sources: {{
   config {{
     name: "android.surfaceflinger.frametimeline"
+  }}
+}}
+data_sources: {{
+  config {{
+    name: "linux.system_info"
   }}
 }}{sys_stats}{perf}
 duration_ms: {duration_ms}
