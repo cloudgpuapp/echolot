@@ -78,6 +78,22 @@ DEFAULT_CATEGORIES = [
 # cluster came out at the same 1630–1778 MHz mean clock. A device whose
 # tracing service has no such source records the rest, as above.
 #
+# `compact_sched` records `sched_switch` and `sched_waking` in ftrace's
+# compact form. That form keeps the kernel's flags with each wakeup
+# (`waking_common_flags`), and trace_processor reads them as `irq_context`:
+# whether the wakeup came from an interrupt. The critical path needs that
+# (#1336, critical.py). The kernel records an interrupt's wakeup as the
+# thread that was on the CPU, and without the flags the path guesses which
+# wakeups were interrupts. The full form keeps no flags. A tracing service
+# older than the field writes the compact form without them, and
+# trace_processor then reads every wakeup's `irq_context` as 0, never 1.
+# critical.py tells the two apart. Measured on two phones, 10 s each: an
+# SM-A515F (Android 13, perfetto v25) wrote the compact form with no flags,
+# and the trace came out at 1.0 MB against 3.4 MB in the full form. A
+# Macrobenchmark recording on an SM-F711B (Android 15, perfetto v46), whose
+# config turns it on, had flags on all 101,229 wakeups and 36,710
+# interrupts among them.
+#
 # Comments do not go in the template. Text format spells them `#`, and a
 # config that fails to parse on the device turns every capture into a puzzle
 # for the sake of a sentence that reads better here.
@@ -87,6 +103,7 @@ buffers: {{ size_kb: {buffer_kb} fill_policy: DISCARD }}
   config {{
     name: "linux.ftrace"
     ftrace_config {{
+      compact_sched {{ enabled: true }}
       ftrace_events: "sched/sched_switch"
       ftrace_events: "sched/sched_waking"
       ftrace_events: "sched/sched_process_exit"

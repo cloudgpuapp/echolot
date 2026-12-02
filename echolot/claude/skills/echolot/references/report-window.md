@@ -62,8 +62,11 @@ made), `app_ms` and `outside_ms` the path on the app's threads and on other
 processes. `by_thread` sums the path per thread of the app (`thread`, `main`)
 and per other process (`process`), each with `ms` and the budget's buckets —
 `sleeping` on the path is a sleep no thread ended (a timer, an interrupt, a
-wakeup the trace kept no waker for), the end waiting on it — eight at most,
-the rest in `rest_ms`. `segments` are the longest stretches of the path off
+wakeup the trace kept no waker for), the end waiting on it. Which wakeups
+were interrupts comes from the kernel's flags where the trace keeps them,
+and is guessed where it keeps none, as in traces recorded before `collect`
+asked for ftrace's compact form. `by_thread` lists eight at most, the rest
+in `rest_ms`. `segments` are the longest stretches of the path off
 the root thread, eight at most, in time order: `at_ms`, `ms`, the thread (and
 `process` for another), `states`, `slice` (what that thread was in) and
 `waiting_in` (the slice the root was waiting in; null with the main thread

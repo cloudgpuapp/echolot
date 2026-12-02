@@ -95,6 +95,13 @@ waiting on system_server and on another init. So:
   them for (`binder_txn`) before its own code;
 - `asleep, woken by no thread` on the root is the end waiting on a timer or an
   interrupt: a delay, measured, which the rule above is about;
+- which wakeups were interrupts comes from the kernel's flags where the trace
+  keeps them. `collect` asks for them, and a phone's tracing service writes
+  them or not. Where none are kept, as in traces recorded before `collect`
+  asked, the path guesses, and a wakeup from another process (vsync, input)
+  that came from the CPU the root slept on is cut from the path. Do not read
+  a difference in the path between sets recorded before and after as the
+  app's;
 - no such line (the whole trace, an end anchor that matched nothing, a
   recording without `sched_waking`) is no path, not a path with nothing on
   it. Say `(gap)` for what the end waited for rather than guessing it.

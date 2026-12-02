@@ -2245,8 +2245,15 @@ def critical_chain(wakings: bool = True) -> bytes:
 # interrupt, which is followed as recorded; `HARDIRQ` one it says it raised
 # in one. trace_processor reads them as `irq_context` off the compact form
 # a newer phone records the wakeup in, and not off the full event, so a
-# wakeup with flags is written that way. `binder=False` leaves out the
-# binder driver's events, as a recording without `binder_driver` has none.
+# wakeup with flags is written that way. A recording that keeps the flags
+# has interrupt wakeups all over it, and so has this one then: system_server's
+# `android.bg` is woken again at 200, on CPU 1, by a timer raised in an
+# interrupt, and runs for a millisecond.
+# `compact=True` with no flags writes the wakeup in the compact form without
+# them, as a tracing service older than the flags does when `collect` asks
+# for the form (#1336): trace_processor reads `irq_context` 0 off it, and
+# the trace has no interrupt anywhere. `binder=False` leaves out the binder
+# driver's events, as a recording without `binder_driver` has none.
 TIMER_LAUNCHER_PID, TIMER_LOADER = 1600, 1611
 TIMER_SYS_BG = 1533
 TIMER_THREADS = {TID_MAIN: APP_NAME[-15:]}
@@ -2265,7 +2272,8 @@ TIMER_SLICES = {
 TIMER_SLEEP_MS = (120, 419)
 
 
-def critical_timer(flags: int | None = None, *, binder: bool = True) -> bytes:
+def critical_timer(flags: int | None = None, *, binder: bool = True,
+                   compact: bool = False) -> bytes:
     """The scene above: `com.example.app` from `bindApplication` to the end of
     `Screen.firstFrame`, with system_server and a launcher beside it."""
     builder = TraceProtoBuilder()
@@ -2286,7 +2294,7 @@ def critical_timer(flags: int | None = None, *, binder: bool = True) -> bytes:
         (ms(118), next(seq), "sched", answer, CRIT_SYS_BINDER, S, main, TID_MAIN),
         (ms(asleep), next(seq), "sched", main, TID_MAIN, S, "swapper/0", 0),
         (ms(125), next(seq), "sched", "swapper/0", 0, R, loader, TIMER_LOADER),
-        *([woken] if flags is None else []),
+        *([woken] if flags is None and not compact else []),
         (ms(due + 1), next(seq), "sched", loader, TIMER_LOADER, S, main, TID_MAIN),
         (ms(441), next(seq), "sched", main, TID_MAIN, S, "swapper/0", 0),
     ], 1: [
@@ -2294,6 +2302,9 @@ def critical_timer(flags: int | None = None, *, binder: bool = True) -> bytes:
         (ms(124) - 1, next(seq), "waking", TIMER_SYS_BG, TIMER_LOADER, loader, 0),
         (ms(124.5), next(seq), "sched", bg, TIMER_SYS_BG, S, "swapper/1", 0),
     ]}
+    if flags is not None:
+        by_cpu[1] += [(ms(200), next(seq), "sched", "swapper/1", 0, R, bg, TIMER_SYS_BG),
+                      (ms(201), next(seq), "sched", bg, TIMER_SYS_BG, S, "swapper/1", 0)]
     if binder:
         by_cpu[0] += [
             (ms(110), next(seq), "binder", TID_MAIN, 1, CRIT_SYS_PID, CRIT_SYS_BINDER, False),
@@ -2307,14 +2318,18 @@ def critical_timer(flags: int | None = None, *, binder: bool = True) -> bytes:
             buf = f"B|{pid}|{name}\n" if kind == "B" else f"E|{pid}\n"
             by_cpu[0].append((ts, order, "print", tid, buf))
     ftrace(builder, by_cpu)
-    if flags is not None:
+    if flags is not None or compact:
         _compact_waking(builder, 0, woken[0], TID_MAIN, main, flags)
+    if flags is not None:
+        _compact_waking(builder, 1, ms(200) - 1, TIMER_SYS_BG, bg, HARDIRQ)
     return builder.serialize()
 
 
-def _compact_waking(builder, cpu: int, ts: int, wakee: int, comm: str, flags: int) -> None:
-    """One wakeup in ftrace's compact form, with the kernel's `common_flags`.
-    It names no waker: trace_processor takes the thread on the CPU then."""
+def _compact_waking(builder, cpu: int, ts: int, wakee: int, comm: str,
+                    flags: int | None) -> None:
+    """One wakeup in ftrace's compact form, with the kernel's `common_flags`,
+    or none when `flags` is None. It names no waker: trace_processor takes
+    the thread on the CPU then."""
     packet = builder.add_packet()
     packet.trusted_packet_sequence_id = 1000 + cpu
     bundle = packet.ftrace_events
@@ -2326,7 +2341,8 @@ def _compact_waking(builder, cpu: int, ts: int, wakee: int, comm: str, flags: in
     compact.waking_target_cpu.append(cpu)
     compact.waking_prio.append(120)
     compact.waking_comm_index.append(0)
-    compact.waking_common_flags.append(flags)
+    if flags is not None:
+        compact.waking_common_flags.append(flags)
 
 
 # --- ends the trace lost ---------------------------------------------------------

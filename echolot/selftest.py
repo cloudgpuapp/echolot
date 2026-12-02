@@ -1795,6 +1795,32 @@ def _(report):
     ], cp["by_thread"]
 
 
+@check("window: where the trace keeps the kernel's flags with its wakeups, the critical path "
+       "follows them and does not guess; compact wakeups without flags are guessed for (#1336)")
+def _(report):
+    """`fixture.critical_timer` again, its timer's wakeup in ftrace's compact
+    form. With the kernel's flags, and an interrupt's wakeup elsewhere in the
+    trace as every such recording has, a flag of 0 says the launcher's thread
+    woke the main thread, and the path follows it from the sleeper's CPU,
+    which the guess would not. Without flags, as a tracing service older
+    than them writes the form, trace_processor reads `irq_context` 0 off
+    every wakeup and none 1: that says nothing, and the path is #1280's."""
+    from .analyze import analyze_trace
+
+    def walked(**kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "timer.perfetto-trace"
+            path.write_bytes(fixture.critical_timer(**kw))
+            cp = analyze_trace(path, Config(CRITICAL_CONFIG), _binary)["window"]["critical_path"]
+        return {r.get("process"): r["ms"] for r in cp["by_thread"]}
+
+    kept = walked(flags=0)
+    assert kept.get("com.example.launcher", 0) >= 290, kept
+    bare = walked(compact=True)
+    assert "com.example.launcher" not in bare, bare
+    assert bare.get("system_server") == 7.8, bare
+
+
 @check("window: no critical path without wakeups in the trace or an end to walk back "
        "from (#1031)")
 def _(report):
@@ -8288,6 +8314,22 @@ def _(report):
     assert opens == text.count("}") - text.count("}}"), "unbalanced braces"
     assert "{{" not in text and "}}" not in text, \
         "a doubled brace survived str.format"
+
+
+@logic("the trace config asks for ftrace's compact sched, which keeps the kernel's flags "
+       "with each wakeup (#1336)")
+def _(report):
+    """The critical path reads whether a wakeup came from an interrupt off
+    those flags (`irq_context`), and guesses where a recording has none.
+    Only the compact form carries them."""
+    from google.protobuf import text_format
+    from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as pb
+    from .runner import DEFAULT_CATEGORIES, trace_config
+    cfg = text_format.Parse(trace_config("com.example.app", 12000, DEFAULT_CATEGORIES, 65536),
+                            pb.TraceConfig())
+    ftrace = [ds.config.ftrace_config for ds in cfg.data_sources
+              if ds.config.name == "linux.ftrace"]
+    assert len(ftrace) == 1 and ftrace[0].compact_sched.enabled, ftrace
 
 
 @logic("a pipe in a cell does not shift the table")
