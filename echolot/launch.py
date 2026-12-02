@@ -1062,12 +1062,68 @@ def after_said(window: dict[str, Any], every: bool = False) -> str | None:
 def _before_first_frame(window: dict[str, Any]) -> tuple[int, int]:
     """In how many repeats of how many the app's `reportFullyDrawn` came
     before the first frame: `before_first_frame_runs` over a set, the one
-    trace's `before_first_frame` otherwise."""
+    trace's `before_first_frame` otherwise. A set written before #1279 whose
+    app called it in every repeat named the repeats whose call came before
+    the first frame by the launch's end (`_old_race`): those are counted."""
     runs = window.get("before_first_frame_runs")
     if runs:
         early, total = (int(n) for n in str(runs).split("/"))
         return early, total
+    old = _old_race(window)
+    if old:
+        early = sum(int(n.split("/")[0]) for kind, n in old.items() if kind != FULLY_DRAWN)
+        return early, int(next(iter(old.values())).split("/")[1])
     return (1 if window.get("before_first_frame") else 0), 1
+
+
+def _old_race(window: dict[str, Any]) -> dict[str, str] | None:
+    """The repeats of each name, for a set written before #1279 whose app
+    called `reportFullyDrawn` in every repeat, some before the first frame
+    and some after: one window by the rule (`definition`), its repeats named
+    two ways. None for any other window."""
+    runs = window.get("defined_by_runs")
+    return runs if runs and FULLY_DRAWN in runs and _called_in_every(window) else None
+
+
+def mixed_lines(window: dict[str, Any]) -> list[str]:
+    """The warning about a set whose repeats are two windows: the app called
+    `reportFullyDrawn` in some and not in others, or went on to another
+    activity by itself in some. The medians mix the two, and `compare`
+    refuses the report: the warning is said exactly where `mixed` finds the
+    set mixed. `report.md` writes it under the window's line, and the start
+    page and the report page show it from here (#1283). Empty for a set
+    whose repeats are one window."""
+    runs = mixed({"window": window})
+    if not runs:
+        return []
+    if FULLY_DRAWN in runs:
+        # The app called it in some repeats and not in others (#1279): a
+        # window run on to the call and one closed without it.
+        called, total = (int(n) for n in runs[FULLY_DRAWN].split("/"))
+        rest = sum(int(n.split("/")[0]) for kind, n in runs.items()
+                   if kind != FULLY_DRAWN)
+        return [
+            f"> ⚠️ The app called `reportFullyDrawn` in {called} of {total} "
+            f"repeats and not in {rest}. Those are two windows, one run on to "
+            f"the call and one closed without it, the medians below mix them, "
+            f"and `compare` refuses this report. Look for the repeat where the "
+            f"app did not call it: a path through its start that skips the "
+            f"call, or a recording that stopped before it."
+        ]
+    closed = {LAUNCH: "at the launch's end",
+              HANDOVER: "at the end of the launch the app handed over to"}
+    counted = " and ".join(
+        f"{closed.get(kind, f'`{kind}`')} in {n.split('/')[0]}"
+        for kind, n in sorted(runs.items(), reverse=True))
+    total = next(iter(runs.values())).split("/")[1]
+    return [
+        f"> ⚠️ The launch window did not close the same way in every repeat: "
+        f"{counted} of {total}. Those are two windows, the medians below "
+        f"mix them, and `compare` refuses this report. "
+        "The app went on to another activity by itself after its first "
+        "frame in some repeats and not in others: a screen it shows only "
+        "now and then, or a recording that stopped before it."
+    ]
 
 
 def lines(window: dict[str, Any], every: bool = False) -> list[str]:
@@ -1081,36 +1137,12 @@ def lines(window: dict[str, Any], every: bool = False) -> list[str]:
         return ["The window is the whole trace, from its first moment to its "
                 "last: no scenario cut it, so every number below is about "
                 "everything the app did while the recording ran."]
-    mixed = window.get("defined_by_runs")
-    if mixed and FULLY_DRAWN in mixed:
-        # The app called it in some repeats and not in others (#1279): a
-        # window run on to the call and one closed without it.
-        called, total = (int(n) for n in mixed[FULLY_DRAWN].split("/"))
-        rest = sum(int(runs.split("/")[0]) for kind, runs in mixed.items()
-                   if kind != FULLY_DRAWN)
-        return [
-            f"> ⚠️ The app called `reportFullyDrawn` in {called} of {total} "
-            f"repeats and not in {rest}. Those are two windows, one run on to "
-            f"the call and one closed without it, the medians below mix them, "
-            f"and `compare` refuses this report. Look for the repeat where the "
-            f"app did not call it: a path through its start that skips the "
-            f"call, or a recording that stopped before it."
-        ]
+    mixed = mixed_lines(window)
     if mixed:
-        closed = {LAUNCH: "at the launch's end",
-                  HANDOVER: "at the end of the launch the app handed over to"}
-        counted = " and ".join(
-            f"{closed.get(kind, f'`{kind}`')} in {runs.split('/')[0]}"
-            for kind, runs in sorted(mixed.items(), reverse=True))
-        total = next(iter(mixed.values())).split("/")[1]
-        return [
-            f"> ⚠️ The launch window did not close the same way in every repeat: "
-            f"{counted} of {total}. Those are two windows, the medians below "
-            f"mix them, and `compare` refuses this report. "
-            "The app went on to another activity by itself after its first "
-            "frame in some repeats and not in others: a screen it shows only "
-            "now and then, or a recording that stopped before it."
-        ]
+        return mixed
+    if _old_race(window):
+        # Read as `compare` reads it: one window, its race counted (#1283).
+        by = FULLY_DRAWN
     head = "Window: the launch as the platform records it, from the intent to "
     source = window.get("report_fully_drawn")
     alias = window.get("alias")
