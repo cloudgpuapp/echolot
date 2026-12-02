@@ -463,7 +463,9 @@ def _rel(path: Path, root: Path) -> str:
 # --- discovery -----------------------------------------------------------------
 
 def source_files(root: Path) -> list[Path]:
-    """This module's half of the walk: what sits under a `src/`, tests left out.
+    """This module's half of the walk: what sits under a `src/`, and in the
+    folders the modules' scripts name for their `main` sources
+    (`named_source_folders`), tests left out.
 
     The walk itself is `domains.source_files`, which prunes as it goes
     instead of reading the whole tree and discarding afterwards. A test
@@ -471,9 +473,35 @@ def source_files(root: Path) -> list[Path]:
     file that builds the Room database was proposed as where it opens, and
     then listed outside `instrumentation.allowed` (#814). What looks for
     markers already planted walks the whole tree, tests included.
+
+    A module whose script says `java.srcDirs("java")` keeps its code beside
+    the script, in no `src/`: `scan` drafted that folder into `allowed`
+    (#1101), and `mark` proposed nothing there and said the Application
+    class had no source (#1162).
     """
-    return [p for p in domains_source_files(root, under_src=True)
-            if not in_test_set(p, root)]
+    found = set(domains_source_files(root, under_src=True))
+    for folder in named_source_folders(root):
+        found.update(domains_source_files(folder))
+    return sorted(p for p in found if not in_test_set(p, root))
+
+
+def named_source_folders(root: Path) -> list[Path]:
+    """The folders the modules' build scripts name for their `main` sources
+    with `java.srcDirs` or `kotlin.srcDirs` (`source_sets`) that lie in no
+    `src/` folder and inside the root: what `source_files` walks besides
+    every `src/`. A test set's are not read (#814)."""
+    out: set[Path] = set()
+    for script in build_scripts(root):
+        for folder in source_sets(script).get("main", SourceSet()).sources:
+            if folder.is_dir() and _inside(folder, root) and "src" not in Path(os.path.relpath(folder, root)).parts:
+                out.add(folder)
+    # The outer first, and one inside another once: the walk of the outer
+    # reads it.
+    kept: list[Path] = []
+    for folder in sorted(out, key=lambda p: (len(p.parts), p)):
+        if not any(k in folder.parents for k in kept):
+            kept.append(folder)
+    return kept
 
 
 class Manifest(NamedTuple):
@@ -1673,6 +1701,16 @@ class _Planner:
     allowed: list[str]
     out: Plan
 
+    @property
+    def looked(self) -> str:
+        """Where the sources were read, in words, for the notes that found
+        none: every `src/`, and the folders the scripts name (#1162). Read
+        again here, since a note is rare."""
+        names = [_rel(f, self.root) for f in named_source_folders(self.root)]
+        if not names:
+            return "under src/"
+        return "under src/ or in " + ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
     def add(self, p: Proposal) -> None:
         _refuse_outside(p, self.allowed)
         _refuse_unfit(p)
@@ -1697,7 +1735,7 @@ class _Planner:
         f = find_class_file(root, mdir, simple_name(app_cls), self.sources)
         if f is None:
             out.notes.append(f"Application class {app_cls} is declared in the manifest but no "
-                             f"source declares it under src/ (generated, or in a dependency)")
+                             f"source declares it {self.looked} (generated, or in a dependency)")
             return
         t = self.sources[f]
         app = owner = simple_name(app_cls)
@@ -1732,7 +1770,7 @@ class _Planner:
         f = find_class_file(root, mdir, simple_name(act), self.sources)
         if f is None:
             self.out.notes.append(f"launcher Activity {act} is declared in the manifest but no "
-                                  f"source declares it under src/ (generated, or in a dependency)")
+                                  f"source declares it {self.looked} (generated, or in a dependency)")
             return
         name = simple_name(act)
         t = self.sources[f]
