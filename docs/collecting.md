@@ -1531,6 +1531,22 @@ count it as another way of recording: a set recorded before `collect` asked
 for it compares with one recorded after. A tracing service that has no such
 source records the rest.
 
+**`compact_sched { enabled: true }`** in `ftrace_config` — `sched_switch` and
+`sched_waking` in ftrace's compact form. It keeps the kernel's flags with
+each wakeup, which say whether the wakeup came from an interrupt, and the
+critical path reads them
+([An interrupt that names a thread](analysing.md#what-the-windows-end-waited-for)).
+The full form keeps none. A tracing service older than the flags writes
+the compact form without them: an SM-A515F on Android 13 (perfetto v25)
+did, and an SM-F711B on Android 15 (perfetto v46) wrote them. Without
+flags, and in every trace recorded before `collect` asked for the form,
+the critical path guesses which wakeups were interrupts, as before. The
+form also makes the trace smaller: 1.0 MB against 3.4 MB for the same
+10 s on the A51. `compare` does not count the form as another way of
+recording. On a phone that writes the flags, the critical path of a set
+recorded before the change can differ from one recorded after, in time
+on other processes' threads that woke the app from the CPU it slept on.
+
 **`aidl`** — the atrace category that names a binder call's method. The
 server writes `AIDL::java::IPackageManager::getPackageInfo::server` inside
 its reply, and `binder_txn`'s `detail` puts the method beside the process

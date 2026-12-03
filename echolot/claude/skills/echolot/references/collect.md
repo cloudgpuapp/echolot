@@ -20,6 +20,7 @@ data_sources: {
   config {
     name: "linux.ftrace"
     ftrace_config {
+      compact_sched { enabled: true }
       ftrace_events: "sched/sched_switch"
       ftrace_events: "sched/sched_waking"
       ftrace_events: "sched/sched_process_exit"

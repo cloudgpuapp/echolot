@@ -181,10 +181,11 @@ def test_small_numbers_and_an_empty_path_say_nothing() -> None:
           "asleep" not in critical.lines(states)[0], critical.lines(states)[0])
 
 
-def _timer(tmp_path: Path, flags: int | None = None, *, binder: bool = True) -> dict:
+def _timer(tmp_path: Path, flags: int | None = None, *, binder: bool = True,
+           compact: bool = False) -> dict:
     """`fixture.critical_timer`'s path, walked back from `Screen.firstFrame`."""
     path = tmp_path / "timer.perfetto-trace"
-    path.write_bytes(fixture.critical_timer(flags, binder=binder))
+    path.write_bytes(fixture.critical_timer(flags, binder=binder, compact=compact))
     return analyze_trace(path, Config(CONFIG))["window"]["critical_path"]
 
 
@@ -224,6 +225,42 @@ def test_a_wakeup_the_kernel_says_came_from_a_thread_is_followed_on_any_cpu(tmp_
     check("the launcher is on the path", "com.example.launcher" in processes, cp["by_thread"])
     launcher = next(r for r in cp["by_thread"] if r.get("process") == "com.example.launcher")
     check("for the time its thread ran", launcher["ms"] >= 290, launcher)
+
+
+def test_compact_wakeups_without_the_kernels_flags_are_guessed_for(tmp_path: Path) -> None:
+    """#1336: a tracing service older than the flags writes the compact form
+    `collect` asks for without them, and trace_processor reads `irq_context`
+    0 off the wakeup, none 1 in the whole trace. That 0 says nothing about
+    the kernel: the wakeup is guessed for, as in a recording in the full
+    form, and the launcher stays off the path."""
+    path = tmp_path / "bare.perfetto-trace"
+    path.write_bytes(fixture.critical_timer(compact=True))
+    with TraceSession(path) as tp:
+        said = tp.query("""
+            SELECT COUNT(irq_context) AS said, SUM(irq_context = 1) AS irq
+            FROM thread_state WHERE waker_utid IS NOT NULL""")[0]
+    check("trace_processor reads 0 off the compact wakeup, and 1 off none",
+          (said["said"], said["irq"]) == (1, 0), said)
+    cp = _timer(tmp_path, compact=True)
+    check("the path is the full form's",
+          _who(cp) == [(fixture.APP_NAME, 332.2, 299.0), ("system_server", 7.8, 0.0)], cp)
+
+
+def test_a_trace_with_the_kernels_flags_is_not_guessed_for(tmp_path: Path) -> None:
+    """With the flags, the trace has interrupts in it (the fixture's
+    `android.bg` timer), and a wakeup with no flag set is the thread's by the
+    kernel's word: no guess takes it back, whatever CPU it came from. The
+    same wakeup in a trace without flags is guessed for."""
+    path = tmp_path / "kept.perfetto-trace"
+    path.write_bytes(fixture.critical_timer(0))
+    with TraceSession(path) as tp:
+        irq = tp.query("SELECT COUNT(*) AS n FROM thread_state WHERE irq_context = 1")[0]["n"]
+    check("an interrupt's wakeup elsewhere in the trace", irq == 1, irq)
+    kept = {r.get("process") for r in _timer(tmp_path, 0)["by_thread"]}
+    bare = {r.get("process") for r in _timer(tmp_path, compact=True)["by_thread"]}
+    check("followed with the flags, guessed for without",
+          ("com.example.launcher" in kept, "com.example.launcher" in bare) == (True, False),
+          (kept, bare))
 
 
 def test_a_binder_answer_on_the_cpu_the_caller_left_is_followed(tmp_path: Path) -> None:

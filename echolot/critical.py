@@ -77,6 +77,18 @@ following an interrupt put an unrelated process's work on it. A thread of
 the app's own process that was on the CPU is followed as recorded: inside
 one process nothing tells an interrupt's wakeup from a real one.
 
+Since #1336 `collect` asks for the compact form (runner.py), and a trace
+that keeps the kernel's flags is not guessed for: the stdlib's reading of
+`irq_context` is the whole of it. Whether a trace keeps them is read off
+the trace (`_flagged`): some wakeup in it came from an interrupt. A
+tracing service older than the flags writes the compact form without
+them, as an SM-A515F on Android 13 (perfetto v25) did, and trace_processor
+reads `irq_context` 0 off every wakeup it writes so, never 1. That 0 says
+nothing, and such a trace is guessed for throughout, as are traces
+recorded before #1336. A Macrobenchmark recording on an SM-F711B (Android
+15, perfetto v46) had flags on all 101,229 wakeups, 36,710 of them an
+interrupt's.
+
 Kept in `window.critical_path`: the root, the path's length and the stretch
 before the root thread's first state (`before_ms`: on a launch, the
 process being made, the system's by definition), the time on the app's
@@ -268,7 +280,12 @@ def _graph(tp, start: int, end: int) -> None:
     A node of the graph is a wakeup: the woken thread's runnable state, and
     `idle_dur` before it the sleep it ended. The CPU the sleeper last ran on
     is that of its last run before the sleep, which ends where the sleep
-    begins; the waker's, that of the state the wakeup names."""
+    begins; the waker's, that of the state the wakeup names.
+
+    A trace that keeps the kernel's flags (`_flagged`) is guessed for only
+    where a wakeup has none; one that does not is guessed for throughout,
+    its `irq_context` of 0 included."""
+    unsaid = "r.irq_context IS NULL" if _flagged(tp) else "TRUE"
     tp.exec_script(f"""
         DROP TABLE IF EXISTS _critical_woken;
         CREATE PERFETTO TABLE _critical_woken AS
@@ -280,7 +297,7 @@ def _graph(tp, start: int, end: int) -> None:
         JOIN thread t ON t.utid = g.utid
         JOIN thread w ON w.utid = r.waker_utid
         WHERE g.waker_id IS NOT NULL AND g.ts > {start} AND g.ts <= {end}
-          AND r.irq_context IS NULL AND w.tid != 0 AND t.upid IS NOT w.upid;
+          AND {unsaid} AND w.tid != 0 AND t.upid IS NOT w.upid;
 
         DROP TABLE IF EXISTS _critical_same_cpu;
         CREATE PERFETTO TABLE _critical_same_cpu AS
@@ -328,6 +345,19 @@ def _graph(tp, start: int, end: int) -> None:
         FROM _wakeup_graph g
         LEFT JOIN _critical_interrupted i USING (id);
     """)
+
+
+def _flagged(tp) -> bool:
+    """Whether the trace keeps the kernel's flags with its wakeups, which
+    trace_processor reads as `irq_context`: whether some wakeup in it came
+    from an interrupt. A recording of any length has interrupt wakeups by
+    the thousand, timers' first among them. A tracing service older than
+    the flags writes the compact form without them, and trace_processor
+    reads `irq_context` 0 off every such wakeup, never 1 (runner.py,
+    #1336): there 0 says nothing about the kernel."""
+    rows = tp.query("SELECT EXISTS (SELECT 1 FROM thread_state "
+                    "WHERE irq_context = 1) AS any")
+    return bool(rows and rows[0]["any"])
 
 
 def _threads(tp, utids: set[int]) -> dict[int, dict]:
