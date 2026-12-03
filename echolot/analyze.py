@@ -2990,12 +2990,18 @@ def _rows_table(tp, rows: list[dict], identity: tuple[str, ...] = ()) -> None:
     # rather than written into the statement.
     extra = [c for c in identity
              if c not in ("location", "detail", "state") and c.isidentifier()]
+    cols = ["location", "detail", "state", *extra]
+    col_defs = ", ".join(f"{c} TEXT" for c in cols)
     tp.query("DROP TABLE IF EXISTS _rows")
-    tp.query("CREATE TABLE _rows AS " + " UNION ALL ".join(
-        f"SELECT {_sql_text(r.get('location'))} AS location, "
-        f"{_sql_text(r.get('detail'))} AS detail, "
-        f"{_sql_text(r.get('state'))} AS state"
-        + "".join(f", {_sql_text(r.get(c))} AS {c}" for c in extra) for r in rows))
+    tp.query(f"CREATE TABLE _rows ({col_defs})")
+    chunk_size = 400
+    for i in range(0, len(rows), chunk_size):
+        chunk = rows[i:i + chunk_size]
+        values = ", ".join(
+            "(" + ", ".join(_sql_text(r.get(c)) for c in cols) + ")"
+            for r in chunk
+        )
+        tp.query(f"INSERT INTO _rows ({', '.join(cols)}) VALUES {values}")
 
 
 def _sql_text(value) -> str:
